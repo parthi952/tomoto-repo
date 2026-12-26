@@ -66,6 +66,7 @@ export function HomePage() {
   const profile = useStore((s) => s.profile);
   const [activeView, setActiveView] = useState("shop");
   const [dishes, setDishes] = useState([]);
+  const [restaurantsList, setRestaurantsList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
@@ -126,7 +127,8 @@ export function HomePage() {
       setLoading(true);
       setError("");
       try {
-        const restaurants = await store.dispatch(browseRestaurants("", 100, 0));
+        const restaurants = await store.dispatch(browseRestaurants("", 200, 0));
+        if (!cancelled) setRestaurantsList(restaurants || []);
         const menus = await Promise.all(
           (restaurants || []).map(async (r) => {
             const items = await store.dispatch(getRestaurantMenu(r.id)).catch(() => []);
@@ -256,6 +258,15 @@ export function HomePage() {
     });
   }, [dishes, userLocation]);
 
+  const matchingRestaurants = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return [];
+    return restaurantsList.filter((r) => {
+      const hay = `${r.name || ""} ${r.cuisine_type || ""} ${r.address || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [restaurantsList, search]);
+
   const filteredDishes = useMemo(() => {
     const q = search.trim().toLowerCase();
     let list = dishesWithDistance.filter((d) => {
@@ -382,6 +393,31 @@ export function HomePage() {
             onSortChange={setSortBy}
           />
           <section aria-label="Dish Menu">
+            {matchingRestaurants.length > 0 && (
+              <div className="mb-5">
+                <h2 className="text-base font-extrabold text-[#2A004D] mb-2">
+                  Matching Restaurants ({matchingRestaurants.length})
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {matchingRestaurants.map((r) => (
+                    <div
+                      key={r.id}
+                      className="rounded-2xl border border-gray-200 bg-white p-3.5 shadow-sm flex items-center justify-between"
+                    >
+                      <div>
+                        <p className="text-sm font-extrabold text-gray-900">{r.name}</p>
+                        <p className="text-xs text-gray-500">
+                          {r.cuisine_type || "Restaurant"} • {r.address}
+                        </p>
+                      </div>
+                      <span className="rounded-full bg-green-50 px-2.5 py-0.5 text-xs font-bold text-[#0C831F]">
+                        ★ {Number(r.rating || 0).toFixed(1)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-lg font-extrabold text-gray-900">Hot &amp; Ready in Minutes</h2>
               <span className="text-xs font-semibold text-gray-500 tabular-nums">
