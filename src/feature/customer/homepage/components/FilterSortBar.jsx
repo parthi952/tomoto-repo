@@ -11,7 +11,7 @@ export function FilterSortBar({
   onSortChange,
 }) {
   return (
-    <section className="sticky top-0 z-20 bg-[#F7F7FA]/95 py-3 border-b border-gray-200 flex flex-wrap items-center justify-between gap-3">
+    <section className="sticky top-[60px] z-20 bg-[#F7F7FA]/95 backdrop-blur py-3 border-b border-gray-200 flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"

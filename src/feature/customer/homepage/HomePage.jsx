@@ -29,6 +29,38 @@ function makeIdempotencyKey() {
   return `ord-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+const NON_VEG_KEYWORDS = /\b(chicken|mutton|beef|pork|fish|prawn|shrimp|egg|meat|lamb|crab|tandoori|non[-\s]?veg|bbq)\b/i;
+
+function inferIsVeg(item) {
+  if (typeof item.is_veg === "boolean") return item.is_veg;
+  const text = `${item.name || ""} ${item.description || ""}`;
+  return !NON_VEG_KEYWORDS.test(text);
+}
+
+function haversineKm(lat1, lng1, lat2, lng2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+}
+
+function getRestaurantEta(restaurantId, distanceKm = null) {
+  if (distanceKm !== null && Number.isFinite(distanceKm)) {
+    return Math.max(8, Math.min(60, Math.ceil((distanceKm / 25) * 60) + 10));
+  }
+  return 12 + ((Number(restaurantId) * 7) % 19); // 12–30 mins
+}
+
+function getDishDiscount(itemId) {
+  const mod = Number(itemId) % 3;
+  if (mod === 0) return "20% OFF";
+  if (mod === 1) return "₹40 OFF";
+  return "";
+}
+
 export function HomePage() {
   const token = useStore((s) => s.token);
   const profile = useStore((s) => s.profile);
@@ -50,6 +82,37 @@ export function HomePage() {
   const [under20Mins, setUnder20Mins] = useState(false);
   const [offersOnly, setOffersOnly] = useState(false);
   const [sortBy, setSortBy] = useState("relevance");
+  const [userLocation, setUserLocation] = useState(null);
+  const [locStatus, setLocStatus] = useState("idle");
+
+  function detectLocation() {
+    if (!("geolocation" in navigator)) {
+      setLocStatus("unavailable");
+      return;
+    }
+    setLocStatus("loading");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setUserLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        setLocStatus("active");
+      },
+      () => {
+        setLocStatus("denied");
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+    );
+  }
+
+  useEffect(() => {
+    detectLocation();
+  }, []);
+
+  useEffect(() => {
+    if (!userLocation && profile?.latitude != null && profile?.longitude != null) {
+      setUserLocation({ lat: Number(profile.latitude), lng: Number(profile.longitude) });
+      setLocStatus("profile");
+    }
+  }, [profile?.latitude, profile?.longitude, userLocation]);
 
   const activeAddress = {
     id: "home",
@@ -63,22 +126,28 @@ export function HomePage() {
       setLoading(true);
       setError("");
       try {
-        const restaurants = await store.dispatch(browseRestaurants("", 20, 0));
+        const restaurants = await store.dispatch(browseRestaurants("", 100, 0));
         const menus = await Promise.all(
           (restaurants || []).map(async (r) => {
             const items = await store.dispatch(getRestaurantMenu(r.id)).catch(() => []);
+            const restLat = r.latitude != null ? Number(r.latitude) : null;
+            const restLng = r.longitude != null ? Number(r.longitude) : null;
+            const eta = getRestaurantEta(r.id);
             return (items || []).map((item) => ({
               id: item.id,
               restaurantId: r.id,
               title: item.name,
               restaurant: r.name,
-              category: (item.category || r.cuisine_type || "all").toLowerCase(),
+              cuisine: (r.cuisine_type || "").toLowerCase(),
+              category: (item.category || r.cuisine_type || "all").trim().toLowerCase(),
+              restaurantLat: restLat,
+              restaurantLng: restLng,
               price: Number(item.price),
               mrp: Math.round(Number(item.price) * 1.2),
-              discount: "LIVE",
-              eta: 15,
+              discount: getDishDiscount(item.id),
+              eta,
               rating: Number(r.rating || 4.5),
-              isVeg: Boolean(item.is_veg ?? true),
+              isVeg: inferIsVeg(item),
               image: item.image_url || "https://via.placeholder.com/400x300?text=Dish",
             }));
           })
@@ -167,25 +236,54 @@ export function HomePage() {
   const couponDiscount = appliedCoupon === "TRYNEW" ? Math.min(50, Math.round(itemTotal * 0.15)) : 0;
   const grandTotal = Math.max(0, itemTotal + platformFee + gstAmount - couponDiscount);
 
+  const dishesWithDistance = useMemo(() => {
+    if (!userLocation) return dishes;
+    return dishes.map((d) => {
+      if (d.restaurantLat == null || d.restaurantLng == null) {
+        return { ...d, distanceKm: null };
+      }
+      const distanceKm = haversineKm(
+        userLocation.lat,
+        userLocation.lng,
+        d.restaurantLat,
+        d.restaurantLng
+      );
+      return {
+        ...d,
+        distanceKm,
+        eta: getRestaurantEta(d.restaurantId, distanceKm),
+      };
+    });
+  }, [dishes, userLocation]);
+
   const filteredDishes = useMemo(() => {
     const q = search.trim().toLowerCase();
-    let list = dishes.filter((d) => {
+    let list = dishesWithDistance.filter((d) => {
       if (selectedCategory !== "all" && d.category !== selectedCategory) return false;
       if (vegOnly && !d.isVeg) return false;
       if (rating4Plus && d.rating < 4.0) return false;
       if (under20Mins && d.eta > 20) return false;
       if (offersOnly && !d.discount) return false;
-      if (q && !d.title.toLowerCase().includes(q) && !d.restaurant.toLowerCase().includes(q)) {
-        return false;
+      if (q) {
+        const haystack = `${d.title} ${d.restaurant} ${d.category} ${d.cuisine || ""}`.toLowerCase();
+        if (!haystack.includes(q)) return false;
       }
       return true;
     });
 
+    if (sortBy === "relevance" && userLocation) {
+      list = [...list].sort((a, b) => {
+        const distA = a.distanceKm ?? Number.POSITIVE_INFINITY;
+        const distB = b.distanceKm ?? Number.POSITIVE_INFINITY;
+        if (distA !== distB) return distA - distB;
+        return b.rating - a.rating;
+      });
+    }
     if (sortBy === "delivery") list = [...list].sort((a, b) => a.eta - b.eta);
     if (sortBy === "rating") list = [...list].sort((a, b) => b.rating - a.rating);
     if (sortBy === "price-asc") list = [...list].sort((a, b) => a.price - b.price);
     return list;
-  }, [dishes, selectedCategory, vegOnly, rating4Plus, under20Mins, offersOnly, sortBy, search]);
+  }, [dishesWithDistance, selectedCategory, vegOnly, rating4Plus, under20Mins, offersOnly, sortBy, search, userLocation]);
 
   async function handlePlaceOrder() {
     if (cartItems.length === 0) return;
@@ -225,6 +323,21 @@ export function HomePage() {
           />
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={detectLocation}
+            className={`px-3 py-2 rounded-xl border text-xs font-bold transition-colors ${
+              userLocation
+                ? "border-green-200 bg-green-50 text-[#0C831F]"
+                : "border-gray-200 bg-white text-gray-700 hover:border-[#2A004D]"
+            }`}
+          >
+            {locStatus === "loading"
+              ? "Locating..."
+              : userLocation
+              ? "Nearby First"
+              : "Use Location"}
+          </button>
           <button
             type="button"
             onClick={() => setActiveView(activeView === "tracking" ? "shop" : "tracking")}

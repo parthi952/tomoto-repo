@@ -15,10 +15,17 @@ export async function apiRequest(
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    const message =
+    let message =
       err?.error?.message ||
       (typeof err?.detail === "string" ? err.detail : null) ||
       `Request failed (${res.status})`;
+    if (Array.isArray(err?.error?.details) && err.error.details.length > 0) {
+      const first = err.error.details[0];
+      const field = Array.isArray(first?.loc) ? first.loc[first.loc.length - 1] : "";
+      if (first?.msg) {
+        message = field ? `${field}: ${first.msg}` : first.msg;
+      }
+    }
     throw new Error(message);
   }
   return res.json();
